@@ -3,6 +3,35 @@ package com.xiaozhu.zftransfer
 import org.junit.Assert.*
 import org.junit.Test
 
+class PairingClassicMatchTest {
+    @Test fun acceptsClassicCameraByNameClassOrMatchingLeName() {
+        // Name not yet known: an Imaging device class counts.
+        assertTrue(BleWakeRules.isPairingCameraClassic(null, BleWakeRules.MAJOR_CLASS_IMAGING, "Z_f_8008408"))
+        assertFalse(BleWakeRules.isPairingCameraClassic(null, 0x0200, "Z_f_8008408"))  // phone
+        assertFalse(BleWakeRules.isPairingCameraClassic(null, null, "Z_f_8008408"))
+        // Name known: must equal the LE name when the LE name looks like a camera.
+        assertTrue(BleWakeRules.isPairingCameraClassic("Z_f_8008408", null, "Z_f_8008408"))
+        assertFalse(BleWakeRules.isPairingCameraClassic("Z_6_1234567", BleWakeRules.MAJOR_CLASS_IMAGING, "Z_f_8008408"))
+        // No LE name: fall back to the Nikon name rule.
+        assertTrue(BleWakeRules.isPairingCameraClassic("Z_f_8008408", null, null))
+        assertFalse(BleWakeRules.isPairingCameraClassic("Pixel 8", null, null))
+    }
+
+    @Test fun prefersClassicAddressDifferentFromLe() {
+        val le = "AA:BB:CC:DD:FD:D9"
+        assertEquals("11:22:33:44:55:66", BleWakeRules.preferClassicAddress(listOf("aa:bb:cc:dd:fd:d9", "11:22:33:44:55:66"), le))
+        assertEquals("aa:bb:cc:dd:fd:d9", BleWakeRules.preferClassicAddress(listOf("aa:bb:cc:dd:fd:d9"), le))
+        assertNull(BleWakeRules.preferClassicAddress(emptyList(), le))
+    }
+
+    @Test fun retriesAndroidSideGattFailuresButNotCameraRefusal() {
+        assertTrue(BleWakeRules.isRetryableGattStatus(133))  // GATT_ERROR, seen right after scan/bond
+        assertTrue(BleWakeRules.isRetryableGattStatus(-1))   // timeout, no status
+        assertTrue(BleWakeRules.isRetryableGattStatus(8))    // connection timeout
+        assertFalse(BleWakeRules.isRetryableGattStatus(BleWakeRules.GATT_STATUS_CAMERA_REFUSED))
+    }
+}
+
 class BleWakeTest {
     private fun hex(s: String) = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
