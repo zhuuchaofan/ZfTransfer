@@ -44,13 +44,26 @@ object NikonHandshake {
         return byteArrayOf(1) + timestamp + identity
     }
 
-    /** Checks the camera's stage 2 against our stage 1 and returns the stage 3 reply, or null if the camera's proof is wrong. */
-    fun stage3(stage1: ByteArray, stage2: ByteArray): ByteArray? {
+    /** The same fixed-key Blowfish chain the handshake uses; also feeds the session key seed (see NikonConnectionConfig). */
+    fun mac(blocks: IntArray): IntArray {
+        require(blocks.size % 2 == 0)
+        return hash(blocks)
+    }
+
+    /** Index (0-based, into the 8 salts) of the salt that verifies the camera's stage 2 proof, or null if none does. */
+    fun saltIndex(stage1: ByteArray, stage2: ByteArray): Int? {
         if (stage1.size != 17 || stage2.size != 17 || stage2[0].toInt() != 2) return null
         val ours = words(stage1, 1); val camera = words(stage2, 1); val proof = words(stage2, 9)
-        val salt = SALTS.firstOrNull { s ->
+        val index = SALTS.indexOfFirst { s ->
             val h = hash(intArrayOf(s[0], s[1], camera[0], camera[1], ours[0], ours[1])); h[0] == proof[0] && h[1] == proof[1]
-        } ?: return null
+        }
+        return index.takeIf { it >= 0 }
+    }
+
+    /** Checks the camera's stage 2 against our stage 1 and returns the stage 3 reply, or null if the camera's proof is wrong. */
+    fun stage3(stage1: ByteArray, stage2: ByteArray): ByteArray? {
+        val salt = SALTS[saltIndex(stage1, stage2) ?: return null]
+        val ours = words(stage1, 1); val camera = words(stage2, 1)
         val reply = hash(intArrayOf(salt[0], salt[1], ours[0], ours[1], camera[0], camera[1]))
         return byteArrayOf(3) + stage1.copyOfRange(1, 9) + ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putInt(reply[0]).putInt(reply[1]).array()
     }

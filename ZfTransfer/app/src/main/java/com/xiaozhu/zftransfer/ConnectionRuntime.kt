@@ -245,6 +245,8 @@ class ConnectionRuntime(private val context: android.content.Context) {
         if (!ensureService()) return
         val savedNames = setOfNotNull(profile?.ssid, prefs.getString("last_camera_ssid", null), bleStore.cameraName)
         var readySsid: String? = null
+        // Credentials the camera itself reported over Bluetooth (0x2004); preferred over anything saved or guessed.
+        var wokenProfile: WifiProfile? = null
         var wakeIssue: UserIssue? = null
         task(operation = UserOperation.WIFI, silentErrors = automatic, onComplete = {
             val ssid = readySsid
@@ -255,7 +257,7 @@ class ConnectionRuntime(private val context: android.content.Context) {
                 return@task
             }
             if (ssid != null) {
-                val latestProfile = wifiStore.load() ?: profile
+                val latestProfile = wokenProfile ?: wifiStore.load() ?: profile
                 if (latestProfile != null && context.checkSelfPermission(wifiPermission()) == PackageManager.PERMISSION_GRANTED) {
                     profileAttempted = true
                     requestWifi(WifiProfile(ssid, latestProfile.password), automatic)
@@ -283,7 +285,19 @@ class ConnectionRuntime(private val context: android.content.Context) {
                     wakeIssue = outcome.issue
                     return@task
                 }
-                BleWakeOutcome.Woken -> {
+                is BleWakeOutcome.Woken -> {
+                    val decoded = outcome.hotspot?.toWifiProfile()?.takeIf { it.valid() }
+                    if (decoded != null) {
+                        log("Hotspot from Bluetooth 0x2004: ${decoded.ssid}")
+                        // Keep a copy only when nothing is saved yet, so a user's own profile is never overwritten.
+                        if (wifiStore.load() == null) {
+                            runCatching { wifiStore.save(decoded) }.onFailure { log("Could not save hotspot from Bluetooth") }
+                        }
+                        wokenProfile = decoded
+                        readySsid = decoded.ssid
+                        return@task
+                    }
+                    log("Hotspot not decoded from Bluetooth; falling back to saved or scanned name")
                     // The system request finds the hotspot itself; scanning first only helps when its name is unknown
                     // (scans are throttled, so on the phone it found nothing and cost the full 15 seconds).
                     // Only a saved hotspot name is trusted for this; the Bluetooth name may not match the Wi-Fi one.

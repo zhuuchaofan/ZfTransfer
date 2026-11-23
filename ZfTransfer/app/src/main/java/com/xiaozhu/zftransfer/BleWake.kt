@@ -152,7 +152,8 @@ class BleWakeStore(private val prefs: SharedPreferences) {
 }
 
 sealed class BleWakeOutcome {
-    data object Woken : BleWakeOutcome()
+    /** [hotspot] is the camera's own SSID and password from 0x2004, or null when it could not be decoded. */
+    data class Woken(val hotspot: CameraHotspot? = null) : BleWakeOutcome()
     data object Cancelled : BleWakeOutcome()
     data class Failed(val issue: UserIssue) : BleWakeOutcome()
 }
@@ -398,12 +399,13 @@ class CameraBluetooth(private val context: Context, private val store: BleWakeSt
 
         status("已找到相机，正在开启相机 Wi-Fi…")
         return try {
-            val name = GattSession(context, identity, "Android_ZfTransfer", wake = true, pairing = false, device = camera, log = log, cancelled = cancelled).run()
+            val session = GattSession(context, identity, "Android_ZfTransfer", wake = true, pairing = false, device = camera, log = log, cancelled = cancelled)
+            val name = session.run()
             if (cancelled()) return BleWakeOutcome.Cancelled
             if (name.isNotBlank() && store.cameraName.isNullOrBlank()) {
                 store.markPaired(name, null)
             }
-            BleWakeOutcome.Woken
+            BleWakeOutcome.Woken(session.hotspot)
         } catch (e: GattDisconnectedException) {
             log("BleWake disconnected (status=${e.status}): ${e.message}")
             BleWakeOutcome.Failed(
@@ -495,6 +497,10 @@ private class GattSession(
     private var gatt: BluetoothGatt? = null
     private val early = ArrayDeque<Any?>()
     private fun hex(b: ByteArray?) = b?.joinToString("") { "%02x".format(it) } ?: "-"
+
+    /** The camera's hotspot decoded from 0x2004 during a wake run, or null. */
+    var hotspot: CameraHotspot? = null
+        private set
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
@@ -627,6 +633,10 @@ private class GattSession(
             read("2001")
             val blob = read("2004")
             log("BleGatt read 0x2004 (${blob.size} bytes) at ${elapsedMs()}")
+            val saltIndex = NikonHandshake.saltIndex(s1, s2)
+            hotspot = if (saltIndex == null || s4.size != 17) null else runCatching {
+                NikonConnectionConfig.decode(blob, s1, s2, s4, saltIndex, log)
+            }.onFailure { log("BleGatt 0x2004 decode failed: ${it.javaClass.simpleName}") }.getOrNull()
             if (wake) {
                 if (cancelled()) { log("BleGatt wake skipped: stopped by user"); return cameraName }
                 write("2005", byteArrayOf(1))
