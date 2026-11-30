@@ -106,9 +106,15 @@ class ScreenDialogs(
     fun showWifiProfile(prefillSsid: String? = null) {
         val saved = wifiStore.load()
         val sheet = newSheet("连接相机 Wi-Fi")
-        sheet.message(if (prefillSsid != null) "相机 Wi-Fi 已通过蓝牙开启。密码和在相机上手动开启 Wi-Fi 时显示的相同，保存后以后不用再输。" else "填写相机屏幕上的名称和密码，首次连接需在系统弹窗中确认。")
+        sheet.message(when {
+            prefillSsid == null -> "填写相机屏幕上的名称和密码，首次连接需在系统弹窗中确认。"
+            prefillSsid.isBlank() -> "相机 Wi-Fi 已通过蓝牙开启。名称可在手机 Wi-Fi 列表里看到，通常形如 NIKON_Z_f_xxxxx_SnapBridge；密码和在相机上手动开启 Wi-Fi 时显示的相同。保存后以后不用再输。"
+            else -> "相机 Wi-Fi 已通过蓝牙开启。密码和在相机上手动开启 Wi-Fi 时显示的相同，保存后以后不用再输。"
+        })
         sheet.body.addView(AppUi.text(activity, "Wi-Fi 名称"))
-        val ssid = AppUi.input(activity, "相机 Wi-Fi 名称").apply { setText(prefillSsid ?: saved?.ssid.orEmpty()) }
+        val ssid = AppUi.input(activity, "相机 Wi-Fi 名称").apply { setText(prefillSsid?.takeIf { it.isNotBlank() }
+            // A saved name built from the Bluetooth name (earlier builds' wrong guess) is not offered again.
+            ?: saved?.ssid?.takeUnless { BleWakeRules.isGuessedFromBluetoothName(it, runtime.bleStore.cameraName) }.orEmpty()) }
         sheet.body.addView(ssid, LinearLayout.LayoutParams(-1, dp(50)))
         sheet.body.addView(AppUi.text(activity, "密码"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         val password = AppUi.input(activity, if (saved == null) "Wi-Fi 密码" else "留空使用已保存的密码", true)

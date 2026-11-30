@@ -24,6 +24,14 @@ class PairingClassicMatchTest {
         assertNull(BleWakeRules.preferClassicAddress(emptyList(), le))
     }
 
+    @Test fun detectsSsidGuessedFromBluetoothName() {
+        assertTrue(BleWakeRules.isGuessedFromBluetoothName("Z_f_8008408_SnapBridge", "Z_f_8008408"))
+        assertTrue(BleWakeRules.isGuessedFromBluetoothName("Z_f_8008408", "Z_f_8008408"))
+        assertFalse(BleWakeRules.isGuessedFromBluetoothName("NIKON_Z_f_08408_SnapBridge", "Z_f_8008408"))
+        assertFalse(BleWakeRules.isGuessedFromBluetoothName("NIKON_Z_f_08408", null))
+        assertFalse(BleWakeRules.isGuessedFromBluetoothName(null, "Z_f_8008408"))
+    }
+
     @Test fun retriesAndroidSideGattFailuresButNotCameraRefusal() {
         assertTrue(BleWakeRules.isRetryableGattStatus(133))  // GATT_ERROR, seen right after scan/bond
         assertTrue(BleWakeRules.isRetryableGattStatus(-1))   // timeout, no status

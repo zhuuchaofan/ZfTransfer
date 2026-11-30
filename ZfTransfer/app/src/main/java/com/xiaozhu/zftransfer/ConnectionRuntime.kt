@@ -256,6 +256,13 @@ class ConnectionRuntime(private val context: android.content.Context) {
                 presentIssue(failed, !automatic)
                 return@task
             }
+            if (ssid != null && ssid.isBlank()) {
+                // The camera's hotspot is on but its name is unknown: ask for name and password, never guess.
+                report("相机 Wi-Fi 已开启，请填写它的名称和密码。名称可在手机 Wi-Fi 列表里看到，通常形如 NIKON_Z_f_xxxxx_SnapBridge。")
+                pendingWakeSsid = ""
+                changed()
+                return@task
+            }
             if (ssid != null) {
                 val latestProfile = wokenProfile ?: wifiStore.load() ?: profile
                 if (latestProfile != null && context.checkSelfPermission(wifiPermission()) == PackageManager.PERMISSION_GRANTED) {
@@ -289,8 +296,10 @@ class ConnectionRuntime(private val context: android.content.Context) {
                     val decoded = outcome.hotspot?.toWifiProfile()?.takeIf { it.valid() }
                     if (decoded != null) {
                         log("Hotspot from Bluetooth 0x2004: ${decoded.ssid}")
-                        // Keep a copy only when nothing is saved yet, so a user's own profile is never overwritten.
-                        if (wifiStore.load() == null) {
+                        // Save when nothing is saved yet, or when the saved one is a woken (_SnapBridge) hotspot that may
+                        // have been typed wrong; a profile for the ordinary hotspot the user set up is left alone.
+                        val saved = wifiStore.load()
+                        if (saved == null || (BleWakeRules.isSnapBridgeSsid(saved.ssid) && saved != decoded)) {
                             runCatching { wifiStore.save(decoded) }.onFailure { log("Could not save hotspot from Bluetooth") }
                         }
                         wokenProfile = decoded
@@ -301,24 +310,21 @@ class ConnectionRuntime(private val context: android.content.Context) {
                     // The system request finds the hotspot itself; scanning first only helps when its name is unknown
                     // (scans are throttled, so on the phone it found nothing and cost the full 15 seconds).
                     // Only a saved hotspot name is trusted for this; the Bluetooth name may not match the Wi-Fi one.
-                    val savedSsid = profile?.ssid ?: prefs.getString("last_camera_ssid", null)
+                    // Earlier builds guessed "<Bluetooth name>_SnapBridge" and could save that wrong name with the
+                    // user's password; a saved name built from the Bluetooth name is not trusted.
+                    val savedSsid = (profile?.ssid ?: prefs.getString("last_camera_ssid", null))
+                        ?.takeUnless { BleWakeRules.isGuessedFromBluetoothName(it, bleStore.cameraName) }
                     val known = savedSsid?.let { BleWakeRules.fallbackWakeSsid(it, null) }
                     val target = known ?: run {
                         report("相机 Wi-Fi 正在开启…")
                         val refreshedNames = setOfNotNull(profile?.ssid, prefs.getString("last_camera_ssid", null), bleStore.cameraName)
+                        // The Bluetooth name (e.g. Z_f_8008408) differs from the Wi-Fi one (NIKON_Z_f_08408_SnapBridge),
+                        // so it is not used to guess; an unknown name is asked from the user instead.
                         bluetooth.scanForWokenHotspot(refreshedNames, timeoutSeconds = 15, cancelled = stopped)
-                            ?: BleWakeRules.fallbackWakeSsid(null, bleStore.cameraName)
                     }
                     if (userStopped) return@task
-                    if (target != null) {
-                        readySsid = target
-                    } else {
-                        wakeIssue = UserIssue(
-                            "没搜到相机 Wi-Fi",
-                            "相机已收到唤醒命令，但手机还没搜到它的 Wi-Fi。请在「更多 → 相机 Wi-Fi 配置」里填一次名称和密码，或在手机 Wi-Fi 设置里手动连接。",
-                            Recovery.WIFI_SETTINGS
-                        )
-                    }
+                    if (target == null) log("Woken hotspot name unknown; asking the user for it")
+                    readySsid = target ?: ""
                 }
             }
         }
@@ -541,14 +547,17 @@ class ConnectionRuntime(private val context: android.content.Context) {
                 ready(checked)
             }
         }) {
-            val imported = CopyGroups.importedWithCopies(everything) { savedExists(it) }
+            val relatedHandles = items.flatMapTo(HashSet()) { CopyGroups.copiesOf(everything, it.handle) }
+            val relevant = everything.filter { it.handle in relatedHandles }
+            val imported = CopyGroups.importedWithCopies(relevant) { savedExists(it) }
             duplicates = items.filter { it.handle in imported }.map { it.handle }.toSet()
         }
     }
     fun startImport(requested: List<CameraObject>, skipExisting: Boolean, retry: Boolean = false) {
         val importable = requested.filter { it.canImport }
         // A photo already imported from the other card's copy is skipped too.
-        val items = if (skipExisting) importable.filter { it.handle !in gallery.imported } else importable
+        val deduped = if (skipExisting && !retry) CopyGroups.unique(importable) { it.handle in gallery.imported } else importable
+        val items = if (skipExisting) deduped.filter { it.handle !in gallery.imported } else deduped
         val skippedEarlier = importable.size - items.size
         if (importable.isEmpty() || busy.get()) return
         gallery.completions.beginBatch()
@@ -558,8 +567,12 @@ class ConnectionRuntime(private val context: android.content.Context) {
             val (done, skipped) = transfers.run(c, items, skipExisting, retry,
                 checkActive = { check(client === c) { "已停止传输" } },
                 progress = { index, obj, percentage ->
-                    report("正在下载 ${index + 1}/${items.size}：${obj.filename} · $percentage%")
-                    ui { taskState = TaskState(UserOperation.IMPORT, ImportProgress(obj.handle, percentage.coerceIn(0, 100), index, items.size, obj.filename, obj.size)); changed() }
+                    val clamped = percentage.coerceIn(0, 100)
+                    ui {
+                        message = "正在下载 ${index + 1}/${items.size}：${obj.filename} · $clamped%"
+                        taskState = TaskState(UserOperation.IMPORT, ImportProgress(obj.handle, clamped, index, items.size, obj.filename, obj.size))
+                        changed()
+                    }
                 }, completed = { obj, verified -> ui {
                     gallery.completions.record(obj.handle)
                     gallery.markImported(obj.handle, verified)

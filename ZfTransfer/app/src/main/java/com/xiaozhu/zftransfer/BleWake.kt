@@ -58,6 +58,16 @@ object BleWakeRules {
             .firstOrNull()
     }
 
+    /**
+     * Whether [ssid] is "<Bluetooth name>_SnapBridge", the wrong guess earlier builds prefilled (the Bluetooth name,
+     * e.g. Z_f_8008408, differs from the Wi-Fi one, e.g. NIKON_Z_f_08408_SnapBridge).
+     */
+    fun isGuessedFromBluetoothName(ssid: String?, bluetoothName: String?): Boolean {
+        val base = baseCameraName(ssid) ?: return false
+        val bt = bluetoothName.orEmpty().trim()
+        return bt.isNotEmpty() && base.equals(bt, ignoreCase = true)
+    }
+
     /** Fallback target SSID when Wi-Fi scan results are empty or throttled by the OS. */
     fun fallbackWakeSsid(savedSsid: String?, pairedCameraName: String?): String? {
         val base = baseCameraName(savedSsid) ?: baseCameraName(pairedCameraName) ?: return null
@@ -778,6 +788,23 @@ private class GattSession(
         throw GattDisconnectedException(lastStatus, "无法建立蓝牙连接 (status=$lastStatus)")
     }
 
+    /**
+     * Debug builds only: appends this session's handshake and 0x2004 to the app's external files directory, so the
+     * key reading can be worked out offline. These values together reveal the hotspot password, so release builds
+     * never write them; pull the file with adb and delete it after use.
+     */
+    private fun dumpForOfflineCheck(s1: ByteArray, s2: ByteArray, s4: ByteArray, saltIndex: Int?, blob: ByteArray) {
+        val debuggable = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!debuggable) return
+        runCatching {
+            val dir = context.getExternalFilesDir(null) ?: return
+            java.io.File(dir, "ble-2004-dump.txt").appendText(
+                "time=${System.currentTimeMillis()} salt=$saltIndex\ns1=${hex(s1)}\ns2=${hex(s2)}\ns4=${hex(s4)}\nblob=${hex(blob)}\n\n"
+            )
+            log("BleGatt debug dump appended (debug build only)")
+        }.onFailure { log("BleGatt debug dump failed: ${it.javaClass.simpleName}") }
+    }
+
     /** Returns the camera's reported name if read, or empty string. */
     fun run(): String {
         val started = System.nanoTime()
@@ -833,6 +860,7 @@ private class GattSession(
             val blob = read("2004")
             log("BleGatt read 0x2004 (${blob.size} bytes) at ${elapsedMs()}")
             val saltIndex = NikonHandshake.saltIndex(s1, s2)
+            dumpForOfflineCheck(s1, s2, s4, saltIndex, blob)
             hotspot = if (saltIndex == null || s4.size != 17) null else runCatching {
                 NikonConnectionConfig.decode(blob, s1, s2, s4, saltIndex, log)
             }.onFailure { log("BleGatt 0x2004 decode failed: ${it.javaClass.simpleName}") }.getOrNull()

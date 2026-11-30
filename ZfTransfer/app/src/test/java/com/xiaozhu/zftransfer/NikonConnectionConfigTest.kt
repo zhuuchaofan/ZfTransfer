@@ -50,6 +50,33 @@ class NikonConnectionConfigTest {
         assertEquals(hotspot, NikonConnectionConfig.decode(bigEndian, stage1, stage2, stage4, 4))
     }
 
+    @Test fun decodesWordOrderAndContinuousChainReadings() {
+        val wordLe = encrypt(hotspot, keyFor(4, NikonConnectionConfig.KeyOrder.WORD_LITTLE_ENDIAN))
+        assertEquals(hotspot, NikonConnectionConfig.decode(wordLe, stage1, stage2, stage4, 4))
+        val swapped = encrypt(hotspot, keyFor(5, NikonConnectionConfig.KeyOrder.WORD_SWAPPED))
+        assertEquals(hotspot, NikonConnectionConfig.decode(swapped, stage1, stage2, stage4, 4))
+
+        // One CBC run over SSID and password together.
+        val key = keyFor(4, NikonConnectionConfig.KeyOrder.LITTLE_ENDIAN)
+        val plain = hotspot.ssid.toByteArray(Charsets.US_ASCII).copyOf(32) + hotspot.password.toByteArray(Charsets.US_ASCII).copyOf(64)
+        val enc = Cipher.getInstance("Blowfish/CBC/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "Blowfish"), IvParameterSpec(ByteArray(8)))
+        }.doFinal(plain)
+        val continuous = byteArrayOf(0x03) + enc + byteArrayOf(1) + hex("000001ec")
+        assertEquals(hotspot, NikonConnectionConfig.decode(continuous, stage1, stage2, stage4, 4))
+    }
+
+    @Test fun keyOrdersPermuteSeedBytes() {
+        val seed = hex("0011223344556677")
+        fun k(o: NikonConnectionConfig.KeyOrder) = NikonConnectionConfig.sessionKey(seed, o).joinToString("") { "%02x".format(it) }
+        assertEquals("7766554433221100", k(NikonConnectionConfig.KeyOrder.LITTLE_ENDIAN))
+        assertEquals("0011223344556677", k(NikonConnectionConfig.KeyOrder.BIG_ENDIAN))
+        assertEquals("3322110077665544", k(NikonConnectionConfig.KeyOrder.WORD_LITTLE_ENDIAN))
+        assertEquals("4455667700112233", k(NikonConnectionConfig.KeyOrder.WORD_SWAPPED))
+        assertEquals(16, NikonConnectionConfig.VARIANTS.size)
+        assertEquals(NikonConnectionConfig.Variant(0, NikonConnectionConfig.KeyOrder.LITTLE_ENDIAN), NikonConnectionConfig.VARIANTS.first())
+    }
+
     @Test fun rejectsWrongKeyMissingWifiBlockAndBadSize() {
         val blob = encrypt(hotspot, keyFor(4, NikonConnectionConfig.KeyOrder.LITTLE_ENDIAN))
         assertNull(NikonConnectionConfig.decode(blob, stage1, stage2, stage4, 0))
