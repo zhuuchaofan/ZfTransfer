@@ -216,6 +216,13 @@ class GalleryInteractionTest {
             { _, photo -> saved.add(photo.size) }, { _, _ -> })
         assertEquals(listOf(4000L), saved); assertTrue(queue.remaining.isEmpty())
     }
+    @Test fun initialTransferRefreshesZeroSizePhotoBeforeSaving() {
+        val listed = queuedPhoto(1).copy(size = 0); val queue = TransferQueue()
+        val saved = mutableListOf<Long>()
+        TransferRunner(queue) {}.run("camera", listOf(listed), false, true, {}, { it.copy(size = 4000) }, { false },
+            { _, photo -> saved.add(photo.size) }, { _, _ -> })
+        assertEquals(listOf(4000L), saved); assertTrue(queue.remaining.isEmpty())
+    }
     @Test fun cancellationKeepsRemainingTaskAndDoesNotStartPhoto() {
         val obj = queuedPhoto(1); val queue = TransferQueue(); var saves = 0
         try {

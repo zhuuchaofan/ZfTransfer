@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.MediaStore
 import io.github.noisetta.nikonpull.ptp.CameraObject
+import java.io.BufferedOutputStream
 import java.io.FilterOutputStream
 import java.io.OutputStream
 import java.security.MessageDigest
@@ -14,19 +15,27 @@ import java.security.MessageDigest
 class ImportRepository(private val resolver: ContentResolver, private val prefs: SharedPreferences, private val log: (String) -> Unit) {
     @Volatile var identity: String? = null
     fun verifiedUri(obj: CameraObject, recordKey: String? = key(obj)): Uri? {
-        val key = recordKey ?: return null
-        val saved = prefs.getString(key, null)?.let(Uri::parse) ?: return null
-        return runCatching {
-            val valid = resolver.query(saved, arrayOf(MediaStore.Images.Media.SIZE, MediaStore.Images.Media.IS_PENDING, MediaStore.Images.Media.MIME_TYPE), null, null, null)?.use {
-                it.moveToFirst() && ImportEvidence.matches(obj.size, it.getLong(0), it.getInt(1), it.getString(2))
-            } ?: false
-            saved.takeIf { valid && (resolver.openFileDescriptor(saved, "r")?.use { it.statSize == obj.size } ?: false) }
-        }.getOrNull()
+        val keys = listOfNotNull(recordKey, stableKey(obj)).distinct()
+        for (k in keys) {
+            val saved = prefs.getString(k, null)?.let(Uri::parse) ?: continue
+            val verified = runCatching {
+                val valid = resolver.query(saved, arrayOf(MediaStore.Images.Media.SIZE, MediaStore.Images.Media.IS_PENDING, MediaStore.Images.Media.MIME_TYPE), null, null, null)?.use {
+                    it.moveToFirst() && ImportEvidence.matches(obj.size, it.getLong(0), it.getInt(1), it.getString(2))
+                } ?: false
+                saved.takeIf { valid && (resolver.openFileDescriptor(saved, "r")?.use { it.statSize == obj.size } ?: false) }
+            }.getOrNull()
+            if (verified != null) return verified
+        }
+        return null
     }
     fun key(obj: CameraObject): String? = identity?.takeIf { obj.captureDate.isNotBlank() && obj.size > 0 }?.let {
-        val content = "$it|${obj.storageId}|${obj.handle}|${obj.filename}|${obj.captureDate}|${obj.size}"
-        "saved_" + MessageDigest.getInstance("SHA-256").digest(content.toByteArray()).joinToString("") { b -> "%02x".format(b) }
+        digest("$it|${obj.storageId}|${obj.handle}|${obj.filename}|${obj.captureDate}|${obj.size}")
     }
+    private fun stableKey(obj: CameraObject): String? = identity?.takeIf { obj.captureDate.isNotBlank() && obj.size > 0 }?.let {
+        digest("$it|${obj.filename}|${obj.captureDate}|${obj.size}")
+    }
+    private fun digest(content: String): String =
+        "saved_" + MessageDigest.getInstance("SHA-256").digest(content.toByteArray()).joinToString("") { b -> "%02x".format(b) }
 
     fun save(obj: CameraObject, onProgress: (Int) -> Unit, download: (OutputStream, (Long) -> Unit) -> Unit) {
         val key = key(obj)
@@ -43,7 +52,7 @@ class ImportRepository(private val resolver: ContentResolver, private val prefs:
         try {
             var count = 0L
             val raw = resolver.openOutputStream(uri, "w") ?: error("无法写入相册")
-            val output = object : FilterOutputStream(raw) {
+            val output = object : FilterOutputStream(BufferedOutputStream(raw, 128 * 1024)) {
                 override fun write(b: ByteArray, off: Int, len: Int) { out.write(b, off, len); count += len }
                 override fun write(b: Int) { out.write(b); count++ }
             }
@@ -61,6 +70,7 @@ class ImportRepository(private val resolver: ContentResolver, private val prefs:
             published = true
             val record = prefs.edit().putString("import_uri_" + uri.lastPathSegment, uri.toString())
             if (key != null) record.putString(key, uri.toString())
+            stableKey(obj)?.let { record.putString(it, uri.toString()) }
             check(record.commit()) { "无法保存导入记录" }
             log("Saved original ${obj.filename}; bytes=$count")
         } finally {

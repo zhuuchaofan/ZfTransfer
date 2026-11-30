@@ -16,7 +16,11 @@ class TransferRunner(private val queue: TransferQueue, private val persist: () -
         var done = 0; var skipped = 0
         for ((index, obj) in items.withIndex()) {
             checkActive()
-            val photo = if (retry) currentPhoto(obj).also { check(queue.matches(obj, it)) { "相机照片已变化，请重新浏览并选择照片" } } else obj
+            val photo = when {
+                retry -> currentPhoto(obj).also { check(queue.matches(obj, it)) { "相机照片已变化，请重新浏览并选择照片" } }
+                obj.size <= 0 -> currentPhoto(obj)
+                else -> obj
+            }
             if (skipExisting && exists(photo)) skipped++ else { save(index, photo); done++ }
             queue.completed(obj); persist()
             completed(photo, exists(photo))

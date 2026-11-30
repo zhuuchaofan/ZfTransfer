@@ -105,7 +105,7 @@ class PhotoPreviewController(
             originalPreviews.store(key, obj.size) { output ->
                 check(client === c) { "已停止高清预览" }
                 var lastPercent = -1
-                c.downloadObject(obj.handle, output) { transfer ->
+                c.downloadObject(obj.handle, obj.size, output) { transfer ->
                     val percent = (transfer.bytesTransferred * 100 / obj.size).coerceIn(0, 100).toInt()
                     if (percent != lastPercent) {
                         lastPercent = percent

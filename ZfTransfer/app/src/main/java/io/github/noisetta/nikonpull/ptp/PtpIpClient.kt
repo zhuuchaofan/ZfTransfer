@@ -35,6 +35,7 @@ class PtpIpClient(
     private val nextTransactionId = AtomicLong(0)
     private var responderGuid: String = ""
     private var supportsPartialObject = false
+    private val ioBuffer = ByteArray(IO_BUFFER_SIZE)
 
     @Synchronized
     fun connect() {
@@ -537,7 +538,7 @@ class PtpIpClient(
         length: Long,
         onProgress: (Long) -> Unit,
     ) {
-        val buffer = ByteArray(IO_BUFFER_SIZE)
+        val buffer = ioBuffer
         var copied = 0L
         while (copied < length) {
             val requested = minOf(buffer.size.toLong(), length - copied).toInt()
@@ -550,7 +551,7 @@ class PtpIpClient(
     }
 
     private fun skipExactly(source: BufferedInputStream, length: Long) {
-        val discard = ByteArray(IO_BUFFER_SIZE)
+        val discard = ioBuffer
         var remaining = length
         while (remaining > 0) {
             val requested = minOf(discard.size.toLong(), remaining).toInt()
